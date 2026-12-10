@@ -13,14 +13,14 @@ jobs:
   lint:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: swift format lint
         run: swift format lint --strict --recursive Package.swift Sources Tests
 
   test-macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: swift --version
       - name: Test
         run: swift test
@@ -32,7 +32,7 @@ jobs:
       matrix:
         platform: [iOS, tvOS, visionOS]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build for ${{ matrix.platform }} Simulator
         run: |
           xcodebuild build \
