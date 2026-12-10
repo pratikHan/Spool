@@ -1,0 +1,13 @@
+# Local planning docs (not published)
+REQUIREMENTS.md
+
+# macOS
+.DS_Store
+
+# Xcode / SwiftPM
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+Package.resolved
