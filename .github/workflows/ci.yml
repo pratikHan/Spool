@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: swift format lint
+        run: swift format lint --strict --recursive Package.swift Sources Tests
+
+  test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - name: Test
+        run: swift test
+
+  build:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [iOS, tvOS, visionOS]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build for ${{ matrix.platform }} Simulator
+        run: |
+          xcodebuild build \
+            -scheme Spool \
+            -destination "generic/platform=${{ matrix.platform }} Simulator" \
+            | xcbeautify --renderer github-actions
+          exit ${PIPESTATUS[0]}

@@ -1,5 +1,7 @@
 # Spool
 
+[![CI](https://github.com/pratikHan/Spool/actions/workflows/ci.yml/badge.svg)](https://github.com/pratikHan/Spool/actions/workflows/ci.yml)
+
 A Swift package that caches progressive video to disk while it plays with `AVPlayer`.
 
 > 🚧 **Work in progress** — not ready for production use yet.
@@ -16,9 +18,23 @@ The first time a video plays, it streams from the network. Played bytes are writ
 - Configurable cache keys for signed CDN URLs
 - Swift 6 concurrency, zero dependencies
 
+## Requirements
+
+- iOS 15+, tvOS 15+, macOS 12+, visionOS 1+
+- Swift 6
+
 ## Installation
 
 Coming soon (Swift Package Manager).
+
+## Development
+
+```sh
+swift test                                                         # run tests on macOS
+swift format lint --strict --recursive Package.swift Sources Tests  # lint
+swift format --in-place --recursive Package.swift Sources Tests     # auto-format
+./Scripts/generate-fixtures.sh                                     # regenerate test videos (needs ffmpeg)
+```
 
 ## License
 
