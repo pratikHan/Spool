@@ -257,23 +257,33 @@ struct MP4Tests {
         #expect(MP4.trailingBoxesOffset(head: head, contentLength: 6_000_000_000) == 5_000_000_016)
     }
 
-    @Test(arguments: [
+    /// Heads of 1000-byte files where nothing should be fetched from the end.
+    ///
+    /// Built with `concat` and an explicit type: an array literal of `+` chains in `@Test(arguments:)`
+    /// took Swift 6.3's type checker too long ("unable to type-check this expression in reasonable time").
+    static let headsWithNoTail: [Data] = [
         // mdat runs to the end of the file (size 0): nothing follows it
-        (box("ftyp", payload: 8) + boxHeader(size: 0, type: "mdat"), 1000),
+        concat(box("ftyp", payload: 8), boxHeader(size: 0, type: "mdat")),
         // mdat is the last box
-        (box("ftyp", payload: 8) + boxHeader(size: 984, type: "mdat"), 1000),
+        concat(box("ftyp", payload: 8), boxHeader(size: 984, type: "mdat")),
         // moov comes first
-        (box("ftyp", payload: 8) + box("moov", payload: 8) + boxHeader(size: 100, type: "mdat"), 1000),
+        concat(box("ftyp", payload: 8), box("moov", payload: 8), boxHeader(size: 100, type: "mdat")),
         // invalid size
-        (boxHeader(size: 4, type: "ftyp"), 1000),
+        boxHeader(size: 4, type: "ftyp"),
         // head ends before reaching mdat
-        (box("ftyp", payload: 8) + Data(repeating: 0, count: 4), 1000),
+        concat(box("ftyp", payload: 8), Data(repeating: 0, count: 4)),
         // 64-bit size, but the head is cut off before it
-        (box("ftyp", payload: 8) + boxHeader(size: 1, type: "mdat"), 1000),
-    ])
-    func noTailWhenThereIsNothingToFetch(head: Data, contentLength: Int) {
-        #expect(MP4.trailingBoxesOffset(head: head, contentLength: contentLength) == nil)
+        concat(box("ftyp", payload: 8), boxHeader(size: 1, type: "mdat")),
+    ]
+
+    @Test(arguments: headsWithNoTail)
+    func noTailWhenThereIsNothingToFetch(head: Data) {
+        #expect(MP4.trailingBoxesOffset(head: head, contentLength: 1000) == nil)
     }
+}
+
+private func concat(_ parts: Data...) -> Data {
+    parts.reduce(into: Data()) { $0.append($1) }
 }
 
 private func boxHeader(size: UInt32, type: String) -> Data {
