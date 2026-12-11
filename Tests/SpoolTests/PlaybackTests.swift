@@ -47,6 +47,28 @@ struct PlaybackTests {
         }
     }
 
+    /// AVFoundation doesn't cancel loading requests when an item is released, so Spool must:
+    /// otherwise every video swiped past in a feed would keep downloading.
+    @Test func releasingAPlayingItemStopsItsDownloads() async throws {
+        try await withTimeout { () async throws in
+            // 10 KB/s: finishing the file on its own would take over 30 seconds.
+            server[path: "/video.mp4"]?.chunkDelay = 0.1
+            let spool = makeSpool()
+            do {
+                let item = spool.playerItem(for: server.url("/video.mp4"))
+                let player = AVPlayer(playerItem: item)
+                player.isMuted = true
+                player.play()
+                try #require(await eventually { server.openConnections > 0 })
+                player.replaceCurrentItem(with: nil)
+            }
+
+            #expect(await eventually { server.openConnections == 0 }, "downloads kept running")
+            let entry = try CacheEntry(openingAt: await spool.store.entryDirectory(for: server.url("/video.mp4")))
+            #expect(await entry.cachedRanges.count < video.count)
+        }
+    }
+
     /// Plays `item` from `start`, either for `duration` seconds and then from `seekTarget` to the
     /// end, or straight to the end.
     private func play(_ item: AVPlayerItem, from start: Double, for duration: Double?, thenSeekTo seekTarget: Double?)

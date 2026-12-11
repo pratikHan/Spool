@@ -3,24 +3,22 @@ import UniformTypeIdentifiers
 
 /// Answers AVFoundation's loading requests for one asset from a `RangeLoader`.
 ///
-/// `AVAssetResourceLoadingRequest` isn't `Sendable`, so requests stay on `queue`: they're kept in
-/// `requests` and only touched from blocks on `queue`. The async work in between (opening the
-/// entry, reading bytes) only passes request IDs and `Data` around.
-final class ResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
-    let queue = DispatchQueue(label: "Spool.ResourceLoaderDelegate")
+/// `AVAssetResourceLoadingRequest` isn't `Sendable`, so requests stay in `PendingRequests` and
+/// are only touched on its queue. The async work in between (opening the entry, reading bytes)
+/// only passes request IDs and `Data` around.
+///
+/// AVFoundation doesn't cancel loading requests when an asset is released, so the in-flight work
+/// holds the request table rather than the delegate: releasing the asset releases the delegate,
+/// and `deinit` cancels whatever is still downloading. Otherwise every video swiped past in a
+/// feed would keep downloading.
+final class ResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, Sendable {
+    var queue: DispatchQueue { requests.queue }
 
     private let url: URL
     private let store: EntryStore
     /// Identifies this asset to the store, which releases the loader once no asset uses it.
     private let userID = UUID()
-
-    /// Accessed only on `queue`.
-    private var requests: [ObjectIdentifier: PendingRequest] = [:]
-
-    private struct PendingRequest {
-        var loadingRequest: AVAssetResourceLoadingRequest
-        var task: Task<Void, Never>?
-    }
+    private let requests = PendingRequests()
 
     init(url: URL, store: EntryStore) {
         self.url = url
@@ -28,6 +26,7 @@ final class ResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, @un
     }
 
     deinit {
+        requests.close()
         Task { [store, userID, url] in await store.removeUser(userID, for: url) }
     }
 
@@ -40,11 +39,13 @@ final class ResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, @un
         let id = ObjectIdentifier(loadingRequest)
         let wantsContentInfo = loadingRequest.contentInformationRequest != nil
         let dataRequest = loadingRequest.dataRequest.map(DataRequest.init)
+        let context = LoadContext(url: url, store: store, userID: userID, requests: requests)
 
-        requests[id] = PendingRequest(loadingRequest: loadingRequest)
-        requests[id]?.task = Task { [self] in
-            await load(id, wantsContentInfo: wantsContentInfo, dataRequest: dataRequest)
-        }
+        requests.add(loadingRequest, id: id)
+        requests.setTask(
+            Task { await context.load(id, wantsContentInfo: wantsContentInfo, dataRequest: dataRequest) },
+            for: id
+        )
         return true
     }
 
@@ -52,20 +53,31 @@ final class ResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, @un
         _ resourceLoader: AVAssetResourceLoader,
         didCancel loadingRequest: AVAssetResourceLoadingRequest
     ) {
-        requests.removeValue(forKey: ObjectIdentifier(loadingRequest))?.task?.cancel()
+        requests.cancel(ObjectIdentifier(loadingRequest))
     }
+}
 
-    // MARK: - Loading
+/// Everything a loading request's task needs, deliberately without the delegate.
+private struct LoadContext: Sendable {
+    var url: URL
+    var store: EntryStore
+    var userID: UUID
+    var requests: PendingRequests
 
-    private func load(_ id: ObjectIdentifier, wantsContentInfo: Bool, dataRequest: DataRequest?) async {
+    func load(_ id: ObjectIdentifier, wantsContentInfo: Bool, dataRequest: DataRequest?) async {
         do {
             let loader = try await store.loader(for: url, user: userID)
+            // The asset may have gone away while the entry was opening; don't keep its loader alive.
+            guard !requests.isClosed else {
+                await store.removeUser(userID, for: url)
+                return
+            }
             let metadata = loader.metadata
 
             if wantsContentInfo {
                 let contentType = contentTypeIdentifier(mimeType: metadata.mimeType, url: url)
-                await onQueue {
-                    guard let info = self.requests[id]?.loadingRequest.contentInformationRequest else { return }
+                await requests.onQueue(id) { request in
+                    guard let info = request.contentInformationRequest else { return }
                     info.contentType = contentType
                     info.contentLength = Int64(metadata.contentLength)
                     info.isByteRangeAccessSupported = true
@@ -78,35 +90,86 @@ final class ResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, @un
                     for try await chunk in reader {
                         // Waits for each chunk to be handed over before reading the next, so a slow
                         // consumer never makes data pile up in memory.
-                        await onQueue { self.requests[id]?.loadingRequest.dataRequest?.respond(with: chunk) }
+                        await requests.onQueue(id) { $0.dataRequest?.respond(with: chunk) }
                     }
                 } onCancel: {
                     reader.cancel()
                 }
             }
 
-            await onQueue { self.finish(id, error: nil) }
+            await requests.finish(id, error: nil)
         } catch {
-            // A cancelled request was already removed by `didCancel` and must not be finished.
+            // A cancelled request was already removed and must not be finished.
             guard !Task.isCancelled else { return }
-            await onQueue { self.finish(id, error: error) }
+            await requests.finish(id, error: error)
         }
+    }
+}
+
+/// The loading requests in flight for one asset. Everything except `isClosed` is confined to `queue`.
+private final class PendingRequests: @unchecked Sendable {
+    let queue = DispatchQueue(label: "Spool.ResourceLoaderDelegate")
+
+    private struct Entry {
+        var request: AVAssetResourceLoadingRequest
+        var task: Task<Void, Never>?
+    }
+
+    /// Accessed only on `queue`.
+    private var entries: [ObjectIdentifier: Entry] = [:]
+    private let closed = LockedValue(false)
+
+    /// Whether the asset has been released.
+    var isClosed: Bool { closed.withLock { $0 } }
+
+    /// Runs on `queue`.
+    func add(_ request: AVAssetResourceLoadingRequest, id: ObjectIdentifier) {
+        entries[id] = Entry(request: request)
     }
 
     /// Runs on `queue`.
-    private func finish(_ id: ObjectIdentifier, error: (any Error)?) {
-        guard let request = requests.removeValue(forKey: id)?.loadingRequest else { return }
-        if let error {
-            request.finishLoading(with: error)
-        } else {
-            request.finishLoading()
+    func setTask(_ task: Task<Void, Never>, for id: ObjectIdentifier) {
+        entries[id]?.task = task
+    }
+
+    /// Runs on `queue`.
+    func cancel(_ id: ObjectIdentifier) {
+        entries.removeValue(forKey: id)?.task?.cancel()
+    }
+
+    /// Cancels every request, from any thread. Called when the asset is released.
+    func close() {
+        closed.withLock { $0 = true }
+        queue.async { [self] in
+            for entry in entries.values {
+                entry.task?.cancel()
+            }
+            entries.removeAll()
         }
     }
 
-    private func onQueue(_ body: @escaping @Sendable () -> Void) async {
+    /// Runs `body` on `queue` with request `id`, if it's still pending.
+    func onQueue(_ id: ObjectIdentifier, _ body: @escaping @Sendable (AVAssetResourceLoadingRequest) -> Void) async {
         await withCheckedContinuation { continuation in
-            queue.async {
-                body()
+            queue.async { [self] in
+                if let request = entries[id]?.request {
+                    body(request)
+                }
+                continuation.resume()
+            }
+        }
+    }
+
+    func finish(_ id: ObjectIdentifier, error: (any Error)?) async {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                if let request = entries.removeValue(forKey: id)?.request {
+                    if let error {
+                        request.finishLoading(with: error)
+                    } else {
+                        request.finishLoading()
+                    }
+                }
                 continuation.resume()
             }
         }

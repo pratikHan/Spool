@@ -8,6 +8,9 @@ import Testing
 /// Each seed is reproducible: a failure message names its seed, and running only that seed
 /// (`swift test --filter FuzzTests`, with the seed added to `seeds`) replays the same scenario.
 /// Set `SPOOL_FUZZ_SEEDS` to run more seeds, e.g. `SPOOL_FUZZ_SEEDS=2000 swift test --filter FuzzTests`.
+/// Seeds run one at a time: in parallel, 100 seeds (each with its own server, session and readers)
+/// saturated small CI machines and starved unrelated timing-sensitive tests.
+@Suite(.serialized)
 struct FuzzTests {
     static let seeds: [UInt64] = {
         let count = ProcessInfo.processInfo.environment["SPOOL_FUZZ_SEEDS"].flatMap(UInt64.init) ?? 100

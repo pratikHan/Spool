@@ -76,7 +76,10 @@ func makeTestBytes(_ count: Int) -> Data {
 }
 
 /// Polls `condition` until it's true or `timeout` passes.
-func eventually(timeout: TimeInterval = 2, _ condition: () async -> Bool) async -> Bool {
+///
+/// The default is generous on purpose: it only costs time when a test is failing anyway, and CI
+/// machines can stall for many seconds when the whole suite runs in parallel.
+func eventually(timeout: TimeInterval = 10, _ condition: () async -> Bool) async -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
         if await condition() { return true }
@@ -93,7 +96,7 @@ struct TimeoutError: Error {}
 /// length) and doesn't always respond to cancellation, so this returns without waiting for
 /// `operation` to stop. A task group couldn't: it waits for every child before returning.
 func withTimeout<T: Sendable>(
-    _ seconds: TimeInterval = 30,
+    _ seconds: TimeInterval = 120,
     _ operation: @escaping @Sendable () async throws -> T
 ) async throws -> T {
     let resumed = LockedValue(false)
