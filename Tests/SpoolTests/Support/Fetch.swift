@@ -82,3 +82,38 @@ func eventually(timeout: TimeInterval = 2, _ condition: () async -> Bool) async 
     }
     return await condition()
 }
+
+struct TimeoutError: Error {}
+
+/// Runs `operation`, but throws `TimeoutError` if it takes longer than `seconds`.
+///
+/// AVFoundation can wait forever when a resource loader answers wrongly (e.g. a bad content
+/// length) and doesn't always respond to cancellation, so this returns without waiting for
+/// `operation` to stop. A task group couldn't: it waits for every child before returning.
+func withTimeout<T: Sendable>(
+    _ seconds: TimeInterval = 30,
+    _ operation: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    let resumed = LockedValue(false)
+    return try await withCheckedThrowingContinuation { continuation in
+        @Sendable func resume(_ result: Result<T, any Error>) {
+            let isFirst = resumed.withLock { wasResumed in
+                defer { wasResumed = true }
+                return !wasResumed
+            }
+            if isFirst { continuation.resume(with: result) }
+        }
+        let work = Task {
+            do {
+                resume(.success(try await operation()))
+            } catch {
+                resume(.failure(error))
+            }
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            work.cancel()
+            resume(.failure(TimeoutError()))
+        }
+    }
+}

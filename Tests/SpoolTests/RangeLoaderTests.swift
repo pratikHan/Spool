@@ -18,7 +18,7 @@ struct RangeLoaderTests {
 
     /// A loader over a fresh cache entry for the mock video, optionally pre-filled with `cached` ranges.
     func makeLoader(cached: [Range<Int>] = [], chunkSize: Int = 256 * 1024) async throws -> RangeLoader {
-        let metadata = try await fetchMetadata(for: videoURL, using: session)
+        let metadata = try await fetchMetadata(for: videoURL, using: session).metadata
         let entry = try CacheEntry(creatingAt: directory, metadata: metadata)
         for range in cached {
             try await entry.write(video[range], at: range.lowerBound)
@@ -34,8 +34,10 @@ struct RangeLoaderTests {
 
     @Test func fetchesMetadataWithoutDownloadingTheFile() async throws {
         server[path: "/video.mp4"]?.chunkDelay = 0.05
-        let metadata = try await fetchMetadata(for: videoURL, using: session)
+        let probe = try await fetchMetadata(for: videoURL, using: session)
+        let metadata = probe.metadata
 
+        #expect(probe.firstBytes == video[0..<2])
         #expect(metadata.contentLength == 1000)
         #expect(metadata.mimeType == "video/mp4")
         #expect(metadata.eTag == "\"1\"")
@@ -49,7 +51,9 @@ struct RangeLoaderTests {
         server[path: "/video.mp4"]?.chunkSize = 100
         server[path: "/video.mp4"]?.chunkDelay = 0.05
 
-        #expect(try await fetchMetadata(for: videoURL, using: session).contentLength == 1000)
+        let probe = try await fetchMetadata(for: videoURL, using: session)
+        #expect(probe.metadata.contentLength == 1000)
+        #expect(probe.firstBytes.isEmpty)
         // Cut off after the headers rather than downloading the whole file.
         #expect(await eventually { server.openConnections == 0 })
     }

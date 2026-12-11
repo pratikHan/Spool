@@ -23,7 +23,7 @@ struct FixtureTests {
     }
 }
 
-private func fixtureURL(_ name: String) throws -> URL {
+func fixtureURL(_ name: String) throws -> URL {
     try #require(Bundle.module.url(forResource: name, withExtension: "mp4", subdirectory: "Fixtures"))
 }
 

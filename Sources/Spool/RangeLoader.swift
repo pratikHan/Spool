@@ -13,7 +13,7 @@ actor RangeLoader {
     let entry: CacheEntry
     let url: URL
     private let session: URLSession
-    private let metadata: CacheEntryMetadata
+    let metadata: CacheEntryMetadata
     private let chunkSize: Int
     private let flushThreshold: Int
 
@@ -71,6 +71,7 @@ actor RangeLoader {
     /// The next chunk for reader `id`, or nil when its range is done.
     func read(_ id: UUID) async throws -> Data? {
         while true {
+            try Task.checkCancellation()
             guard let state = readers[id] else { throw CancellationError() }
             if let error = state.error {
                 finishReader(id)

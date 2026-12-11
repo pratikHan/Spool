@@ -84,41 +84,63 @@ struct ContentRange: Equatable {
     }
 }
 
+/// What a metadata probe learned, plus the bytes it received on the way.
+struct Probe: Sendable {
+    var metadata: CacheEntryMetadata
+    /// The start of the file (the first two bytes), when the server honoured the range.
+    /// Worth caching: AVFoundation's first data request is for exactly these bytes.
+    var firstBytes: Data
+}
+
 /// Learns a resource's length, type and validators without downloading it.
 ///
-/// Requests the first two bytes and cancels as soon as the response headers arrive, so a server
-/// that ignores `Range` and starts sending the whole file is cut off immediately.
-func fetchMetadata(for url: URL, using session: URLSession, now: Date = .now) async throws -> CacheEntryMetadata {
+/// Requests the first two bytes. If the server ignores `Range` and starts sending the whole file,
+/// the request is cancelled as soon as the headers arrive.
+func fetchMetadata(for url: URL, using session: URLSession, now: Date = .now) async throws -> Probe {
     var request = URLRequest(url: url)
     request.setValue("bytes=0-1", forHTTPHeaderField: "Range")
 
+    var probe: Probe?
+    var expectedBytes = 0
     for try await event in httpEvents(for: request, using: session) {
-        guard case .response(let response) = event else { continue }
-
-        let contentLength: Int
-        switch response.statusCode {
-        case 206:
-            guard let header = response.value(forHTTPHeaderField: "Content-Range"),
-                let contentRange = ContentRange(header)
-            else { throw DownloadError.invalidResponse("Missing or invalid Content-Range") }
-            contentLength = contentRange.total
-        case 200:
-            guard response.expectedContentLength >= 0 else {
-                throw DownloadError.invalidResponse("Unknown content length")
+        switch event {
+        case .response(let response):
+            let contentLength: Int
+            switch response.statusCode {
+            case 206:
+                guard let header = response.value(forHTTPHeaderField: "Content-Range"),
+                    let contentRange = ContentRange(header), contentRange.range.lowerBound == 0
+                else { throw DownloadError.invalidResponse("Missing or invalid Content-Range") }
+                contentLength = contentRange.total
+                expectedBytes = contentRange.range.count
+            case 200:
+                guard response.expectedContentLength >= 0 else {
+                    throw DownloadError.invalidResponse("Unknown content length")
+                }
+                contentLength = Int(response.expectedContentLength)
+            default:
+                throw DownloadError.httpStatus(response.statusCode)
             }
-            contentLength = Int(response.expectedContentLength)
-        default:
-            throw DownloadError.httpStatus(response.statusCode)
+            probe = Probe(
+                metadata: CacheEntryMetadata(
+                    contentLength: contentLength,
+                    mimeType: response.mimeType,
+                    eTag: response.value(forHTTPHeaderField: "ETag"),
+                    lastModified: response.value(forHTTPHeaderField: "Last-Modified"),
+                    lastAccessedAt: now
+                ),
+                firstBytes: Data()
+            )
+        case .data(let data):
+            guard var current = probe else { throw DownloadError.invalidResponse("Data before response") }
+            current.firstBytes.append(data.prefix(expectedBytes - current.firstBytes.count))
+            probe = current
         }
 
-        // Returning ends the iteration, which cancels the request.
-        return CacheEntryMetadata(
-            contentLength: contentLength,
-            mimeType: response.mimeType,
-            eTag: response.value(forHTTPHeaderField: "ETag"),
-            lastModified: response.value(forHTTPHeaderField: "Last-Modified"),
-            lastAccessedAt: now
-        )
+        // Returning ends the iteration, which cancels the request if the body isn't finished.
+        if let probe, probe.firstBytes.count == expectedBytes {
+            return probe
+        }
     }
-    throw DownloadError.invalidResponse("No response")
+    throw DownloadError.invalidResponse("Response ended early")
 }
