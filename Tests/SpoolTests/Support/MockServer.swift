@@ -23,6 +23,8 @@ final class MockServer: @unchecked Sendable {
         var chunkSize = 64 * 1024
         /// Pause before each chunk, in seconds.
         var chunkDelay: TimeInterval = 0
+        /// Pause before the response headers, like server latency (time to first byte).
+        var responseDelay: TimeInterval = 0
         /// Fails with `URLError(.networkConnectionLost)` after sending this many body bytes.
         var failAfterBytes: Int?
         /// Replies with this status and an empty body instead of serving the file (e.g. 403, 404).
@@ -45,6 +47,7 @@ final class MockServer: @unchecked Sendable {
         var body: Data
         var chunkSize: Int
         var chunkDelay: TimeInterval
+        var responseDelay: TimeInterval
         var failAfterBytes: Int?
     }
 
@@ -83,6 +86,8 @@ final class MockServer: @unchecked Sendable {
 
     /// Every request received so far, in order.
     var requests: [RecordedRequest] { lock.withLock { recorded } }
+
+    func clearRequests() { lock.withLock { recorded.removeAll() } }
 
     /// Requests whose loading has started and not yet finished, failed or been cancelled.
     var openConnections: Int { lock.withLock { connections } }
@@ -143,6 +148,7 @@ final class MockServer: @unchecked Sendable {
         var reply = Reply(status: status, url: url, headers: headers, body: body)
         reply.chunkSize = resource.chunkSize
         reply.chunkDelay = resource.chunkDelay
+        reply.responseDelay = resource.responseDelay
         reply.failAfterBytes = resource.failAfterBytes
         return reply
     }
@@ -175,6 +181,7 @@ extension MockServer.Reply {
             body: body,
             chunkSize: 64 * 1024,
             chunkDelay: 0,
+            responseDelay: 0,
             failAfterBytes: nil
         )
     }

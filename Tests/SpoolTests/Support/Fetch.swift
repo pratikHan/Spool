@@ -74,11 +74,11 @@ func makeTestBytes(_ count: Int) -> Data {
 }
 
 /// Polls `condition` until it's true or `timeout` passes.
-func eventually(timeout: TimeInterval = 2, _ condition: () -> Bool) async -> Bool {
+func eventually(timeout: TimeInterval = 2, _ condition: () async -> Bool) async -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
-        if condition() { return true }
+        if await condition() { return true }
         try? await Task.sleep(nanoseconds: 10_000_000)
     }
-    return condition()
+    return await condition()
 }

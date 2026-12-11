@@ -26,7 +26,7 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
         }
         let reply = server.reply(to: request, url: url)
 
-        queue.async { [self] in
+        queue.asyncAfter(deadline: .now() + reply.responseDelay) { [self] in
             // Cancelled before loading began.
             guard !isFinished else { return }
             self.server = server

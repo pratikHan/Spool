@@ -12,6 +12,7 @@ concurrency:
 jobs:
   lint:
     runs-on: macos-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - name: swift format lint
@@ -19,6 +20,8 @@ jobs:
 
   test-macos:
     runs-on: macos-latest
+    # A concurrency bug can show up as a hang; fail fast instead of waiting hours.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - run: swift --version
@@ -27,6 +30,7 @@ jobs:
 
   build:
     runs-on: macos-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
