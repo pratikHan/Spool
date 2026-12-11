@@ -1,4 +1,5 @@
 import AVFoundation
+import Network
 
 /// Caches progressive HTTP video to disk while it plays with `AVPlayer`.
 ///
@@ -21,15 +22,39 @@ public final class Spool: Sendable {
         /// Defaults to the full URL. For signed CDN URLs whose token changes but whose video doesn't,
         /// return something stable, such as the URL without its query string.
         public var cacheKey: @Sendable (URL) -> String
+        public var prefetch: PrefetchConfiguration
 
         public init(
             directory: URL = Spool.defaultDirectory,
             sessionConfiguration: URLSessionConfiguration = .default,
-            cacheKey: @escaping @Sendable (URL) -> String = { $0.absoluteString }
+            cacheKey: @escaping @Sendable (URL) -> String = { $0.absoluteString },
+            prefetch: PrefetchConfiguration = PrefetchConfiguration()
         ) {
             self.directory = directory
             self.sessionConfiguration = sessionConfiguration
             self.cacheKey = cacheKey
+            self.prefetch = prefetch
+        }
+    }
+
+    /// Limits for `prefetch(_:bytes:)`. Playback itself always uses whatever network is available.
+    public struct PrefetchConfiguration: Sendable {
+        /// Prefetches running at once; others wait their turn.
+        public var maxConcurrentPrefetches: Int
+        /// Whether to prefetch on cellular or a personal hotspot.
+        public var allowsExpensiveNetwork: Bool
+        /// Whether to prefetch when the user has turned on Low Data Mode.
+        public var allowsConstrainedNetwork: Bool
+
+        public init(
+            maxConcurrentPrefetches: Int = 2,
+            allowsExpensiveNetwork: Bool = true,
+            allowsConstrainedNetwork: Bool = false
+        ) {
+            precondition(maxConcurrentPrefetches > 0, "at least one prefetch must be able to run")
+            self.maxConcurrentPrefetches = maxConcurrentPrefetches
+            self.allowsExpensiveNetwork = allowsExpensiveNetwork
+            self.allowsConstrainedNetwork = allowsConstrainedNetwork
         }
     }
 
@@ -42,13 +67,66 @@ public final class Spool: Sendable {
     }
 
     let store: EntryStore
+    let prefetcher: Prefetcher
+    /// Prefetch commands, consumed in order by one task, so a `cancelPrefetch` can't overtake the
+    /// `prefetch` it's meant to cancel.
+    private let prefetchCommands: AsyncStream<PrefetchCommand>.Continuation
+    private let pathMonitor: NWPathMonitor?
 
-    public init(configuration: Configuration = Configuration()) {
+    private enum PrefetchCommand {
+        case start(URL, bytes: Int)
+        case cancel(URL)
+    }
+
+    public convenience init(configuration: Configuration = Configuration()) {
+        self.init(configuration: configuration, networkConditions: nil)
+    }
+
+    /// - Parameter networkConditions: Overrides the live network path, for tests.
+    init(configuration: Configuration, networkConditions: (@Sendable () -> NetworkConditions)?) {
         store = EntryStore(
             directory: configuration.directory,
             session: URLSession(configuration: configuration.sessionConfiguration),
             cacheKey: configuration.cacheKey
         )
+
+        if let networkConditions {
+            pathMonitor = nil
+            prefetcher = Prefetcher(
+                store: store,
+                configuration: configuration.prefetch,
+                networkConditions: networkConditions
+            )
+        } else {
+            let monitor = NWPathMonitor()
+            let current = LockedValue(NetworkConditions(isExpensive: false, isConstrained: false))
+            monitor.pathUpdateHandler = { path in
+                current.withLock {
+                    $0 = NetworkConditions(isExpensive: path.isExpensive, isConstrained: path.isConstrained)
+                }
+            }
+            monitor.start(queue: DispatchQueue(label: "Spool.NWPathMonitor"))
+            pathMonitor = monitor
+            prefetcher = Prefetcher(store: store, configuration: configuration.prefetch) {
+                current.withLock { $0 }
+            }
+        }
+
+        let (commands, continuation) = AsyncStream.makeStream(of: PrefetchCommand.self)
+        prefetchCommands = continuation
+        Task { [prefetcher] in
+            for await command in commands {
+                switch command {
+                case .start(let url, let bytes): await prefetcher.enqueue(url, bytes: bytes)
+                case .cancel(let url): await prefetcher.cancel(url)
+                }
+            }
+        }
+    }
+
+    deinit {
+        prefetchCommands.finish()
+        pathMonitor?.cancel()
     }
 
     /// An asset that plays `url` through the cache.
@@ -63,6 +141,23 @@ public final class Spool: Sendable {
 
     public func playerItem(for url: URL) -> AVPlayerItem {
         AVPlayerItem(asset: asset(for: url))
+    }
+
+    /// Downloads the start of `url` into the cache, so it starts instantly when played.
+    ///
+    /// Runs in the background at low priority, a few at a time (see `PrefetchConfiguration`).
+    /// Does nothing if a prefetch of `url` is already queued or running, or if it isn't http(s).
+    /// For MP4 files whose index is at the end, the end of the file is fetched too when it fits
+    /// within `bytes`, since playback can't start without it.
+    public func prefetch(_ url: URL, bytes: Int = 1024 * 1024) {
+        guard url.spoolURL != nil, bytes > 0 else { return }
+        prefetchCommands.yield(.start(url, bytes: bytes))
+    }
+
+    /// Stops a queued or running prefetch, e.g. when the user scrolls past the video.
+    /// Bytes already downloaded stay cached.
+    public func cancelPrefetch(_ url: URL) {
+        prefetchCommands.yield(.cancel(url))
     }
 }
 

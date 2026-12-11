@@ -24,7 +24,7 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
             return
         }
-        let reply = server.reply(to: request, url: url)
+        let reply = server.reply(to: request, url: url, priority: task?.priority)
 
         queue.asyncAfter(deadline: .now() + reply.responseDelay) { [self] in
             // Cancelled before loading began.

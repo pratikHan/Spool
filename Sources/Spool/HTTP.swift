@@ -19,9 +19,14 @@ enum HTTPEvent: Sendable {
 /// Ending the iteration early (break, return, or cancelling the consuming task) cancels the
 /// underlying data task. Chunk sizes are whatever URLSession delivers; it merges chunks that
 /// arrive close together, so callers must not depend on them.
-func httpEvents(for request: URLRequest, using session: URLSession) -> AsyncThrowingStream<HTTPEvent, any Error> {
+func httpEvents(
+    for request: URLRequest,
+    using session: URLSession,
+    priority: Float = URLSessionTask.defaultPriority
+) -> AsyncThrowingStream<HTTPEvent, any Error> {
     AsyncThrowingStream { continuation in
         let task = session.dataTask(with: request)
+        task.priority = priority
         task.delegate = StreamingDelegate(continuation: continuation)
         continuation.onTermination = { _ in task.cancel() }
         task.resume()

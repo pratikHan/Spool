@@ -1,5 +1,7 @@
 import Foundation
 
+@testable import Spool
+
 /// What a data task received, chunk by chunk.
 struct FetchResult: Sendable {
     var response: HTTPURLResponse?

@@ -1,5 +1,7 @@
 import Foundation
 
+@testable import Spool
+
 /// An in-process HTTP server for tests, reached through `MockURLProtocol`.
 ///
 /// Each server gets a unique host, so tests running in parallel never see each other's
@@ -35,6 +37,8 @@ final class MockServer: @unchecked Sendable {
         var method: String
         var url: URL
         var headers: [String: String]
+        /// `URLSessionTask.priority` of the task that sent it.
+        var priority: Float?
 
         /// Header lookup is case-insensitive, like HTTP.
         func header(_ name: String) -> String? {
@@ -102,10 +106,17 @@ final class MockServer: @unchecked Sendable {
     func connectionOpened() { lock.withLock { connections += 1 } }
     func connectionClosed() { lock.withLock { connections -= 1 } }
 
-    func reply(to request: URLRequest, url: URL) -> Reply {
+    func reply(to request: URLRequest, url: URL, priority: Float? = nil) -> Reply {
         let method = request.httpMethod ?? "GET"
         let resource = lock.withLock {
-            recorded.append(RecordedRequest(method: method, url: url, headers: request.allHTTPHeaderFields ?? [:]))
+            recorded.append(
+                RecordedRequest(
+                    method: method,
+                    url: url,
+                    headers: request.allHTTPHeaderFields ?? [:],
+                    priority: priority
+                )
+            )
             return resources[url.path]
         }
 
@@ -220,17 +231,5 @@ enum ByteRangeHeader: Equatable {
         }
         guard start < length else { return .unsatisfiable }
         return .partial(start..<end)
-    }
-}
-
-/// A value guarded by a lock, for state shared across threads in test support code.
-final class LockedValue<Value>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: Value
-
-    init(_ value: Value) { self.value = value }
-
-    func withLock<Result>(_ body: (inout Value) throws -> Result) rethrows -> Result {
-        try lock.withLock { try body(&value) }
     }
 }

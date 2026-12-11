@@ -30,6 +30,8 @@ actor RangeLoader {
         var waitingOn: UUID?
         /// Set when that download fails; thrown by the reader's next read.
         var error: (any Error)?
+        /// `URLSessionTask.priority` for downloads this reader starts.
+        var priority: Float
     }
 
     private struct Fetch {
@@ -57,12 +59,18 @@ actor RangeLoader {
     }
 
     /// Starts reading `range`. Bytes come back in order, in chunks of at most `chunkSize`.
-    func reader(for range: Range<Int>) throws -> RangeReader {
+    ///
+    /// `priority` applies to downloads this reader starts. A download already in flight keeps its
+    /// own priority, even if a reader with a higher one starts waiting on it.
+    func reader(
+        for range: Range<Int>,
+        priority: Float = URLSessionTask.defaultPriority
+    ) throws -> RangeReader {
         guard range.lowerBound >= 0, range.upperBound <= metadata.contentLength else {
             throw CacheEntryError.outOfBounds(range, contentLength: metadata.contentLength)
         }
         let id = UUID()
-        readers[id] = ReaderState(remaining: range)
+        readers[id] = ReaderState(remaining: range, priority: priority)
         return RangeReader(loader: self, id: id)
     }
 
@@ -94,7 +102,7 @@ actor RangeLoader {
                 return data
             }
 
-            readers[id]?.waitingOn = fetchCovering(offset, within: remaining)
+            readers[id]?.waitingOn = fetchCovering(offset, within: remaining, priority: state.priority)
             await waitForChange()
         }
     }
@@ -112,7 +120,7 @@ actor RangeLoader {
     // MARK: - Downloading
 
     /// The in-flight download that will deliver `offset`, starting one if there isn't any.
-    private func fetchCovering(_ offset: Int, within remaining: Range<Int>) -> UUID {
+    private func fetchCovering(_ offset: Int, within remaining: Range<Int>, priority: Float) -> UUID {
         if let (id, _) = fetches.first(where: { $0.value.range.contains(offset) }) {
             return id
         }
@@ -124,14 +132,14 @@ actor RangeLoader {
 
         let id = UUID()
         // Registered before any suspension point, so concurrent readers see it.
-        fetches[id] = Fetch(range: range, task: Task { await runFetch(id, range: range) })
+        fetches[id] = Fetch(range: range, task: Task { await runFetch(id, range: range, priority: priority) })
         return id
     }
 
-    private func runFetch(_ id: UUID, range: Range<Int>) async {
+    private func runFetch(_ id: UUID, range: Range<Int>, priority: Float) async {
         var failure: (any Error)?
         do {
-            try await download(range)
+            try await download(range, priority: priority)
         } catch {
             failure = error
         }
@@ -147,7 +155,7 @@ actor RangeLoader {
         broadcast()
     }
 
-    private func download(_ range: Range<Int>) async throws {
+    private func download(_ range: Range<Int>, priority: Float) async throws {
         var request = URLRequest(url: url)
         request.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)", forHTTPHeaderField: "Range")
         // If the file changed, the server ignores the range and sends the new file with 200,
@@ -158,7 +166,7 @@ actor RangeLoader {
 
         var offset: Int?
         var unflushed = 0
-        for try await event in httpEvents(for: request, using: session) {
+        for try await event in httpEvents(for: request, using: session, priority: priority) {
             switch event {
             case .response(let response):
                 offset = try startOffset(for: response, requested: range)
