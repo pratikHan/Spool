@@ -181,12 +181,6 @@ struct ResourceLoaderTests {
 
 // MARK: - Helpers
 
-/// The first byte offset of a `bytes=a-b` header.
-private func rangeStart(_ header: String) -> Int? {
-    guard header.hasPrefix("bytes=") else { return nil }
-    return Int(header.dropFirst("bytes=".count).prefix { $0 != "-" })
-}
-
 /// Decodes nothing but reads every sample of every track, which makes AVFoundation request the
 /// whole file. Returns the number of samples.
 ///
