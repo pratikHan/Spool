@@ -5,7 +5,7 @@ import Testing
 
 struct CacheEntryTests {
     /// Stand-in for a video: a deterministic, non-repeating-looking byte pattern.
-    let source = Data((0..<10_000).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 8) })
+    let source = makeTestBytes(10_000)
     let start = Date(timeIntervalSince1970: 1_000_000)
 
     var metadata: CacheEntryMetadata {
