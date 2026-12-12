@@ -12,6 +12,7 @@ import Network
 /// Later plays read from disk, and only missing byte ranges are downloaded, so seeking works
 /// anywhere even when a video is only partly cached.
 public final class Spool: Sendable {
+    /// How a ``Spool`` stores, limits, validates and logs its cache.
     public struct Configuration {
         /// Where cached videos are stored. Excluded from backups.
         public var directory: URL
@@ -33,6 +34,7 @@ public final class Spool: Sendable {
         /// A video that changed is downloaded again. If the check fails, e.g. offline, the cached
         /// copy plays.
         public var revalidationInterval: TimeInterval?
+        /// Limits for ``Spool/prefetch(_:bytes:)``.
         public var prefetch: PrefetchConfiguration
         /// The lowest level of messages to log, or nil (the default) for no logging.
         public var logLevel: LogLevel?
@@ -83,6 +85,7 @@ public final class Spool: Sendable {
         }
     }
 
+    /// A cache with the default configuration.
     public static let shared = Spool()
 
     /// `Library/Caches/Spool`.
@@ -105,6 +108,8 @@ public final class Spool: Sendable {
         case cancel(URL)
     }
 
+    /// Creates a cache. Keep it for as long as its videos play, typically the life of the app, and
+    /// use one instance per cache directory.
     public convenience init(configuration: Configuration = Configuration()) {
         self.init(configuration: configuration, networkConditions: nil)
     }
@@ -176,6 +181,7 @@ public final class Spool: Sendable {
         )
     }
 
+    /// A player item that plays `url` through the cache. See ``asset(for:)``.
     public func playerItem(for url: URL) -> AVPlayerItem {
         AVPlayerItem(asset: asset(for: url))
     }

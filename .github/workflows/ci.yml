@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: swift format lint
-        run: swift format lint --strict --recursive Package.swift Sources Tests
+        run: swift format lint --strict --recursive Package.swift Sources Tests Demo/SpoolDemo
 
   test-macos:
     runs-on: macos-latest
@@ -77,5 +77,34 @@ jobs:
           xcodebuild build \
             -scheme Spool \
             -destination "generic/platform=${{ matrix.platform }} Simulator" \
+            | xcbeautify --renderer github-actions
+          exit ${PIPESTATUS[0]}
+
+  docs:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build documentation
+        run: |
+          xcodebuild docbuild \
+            -scheme Spool \
+            -destination "generic/platform=iOS" \
+            OTHER_DOCC_FLAGS="--warnings-as-errors" \
+            | xcbeautify --renderer github-actions
+          exit ${PIPESTATUS[0]}
+
+  demo:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the demo app
+        run: |
+          xcodebuild build \
+            -project Demo/SpoolDemo.xcodeproj \
+            -scheme SpoolDemo \
+            -destination "generic/platform=iOS Simulator" \
+            CODE_SIGNING_ALLOWED=NO \
             | xcbeautify --renderer github-actions
           exit ${PIPESTATUS[0]}

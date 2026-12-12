@@ -109,13 +109,13 @@ actor Prefetcher {
 }
 
 /// Properties of the current network path that the prefetch policy depends on.
-public struct NetworkConditions: Sendable, Equatable {
+struct NetworkConditions: Sendable, Equatable {
     /// Cellular or a personal hotspot.
-    public var isExpensive: Bool
+    var isExpensive: Bool
     /// Low Data Mode is on.
-    public var isConstrained: Bool
+    var isConstrained: Bool
 
-    public init(isExpensive: Bool, isConstrained: Bool) {
+    init(isExpensive: Bool, isConstrained: Bool) {
         self.isExpensive = isExpensive
         self.isConstrained = isConstrained
     }

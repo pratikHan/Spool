@@ -18,6 +18,7 @@ public enum CacheStatus: Sendable, Equatable {
     }
 }
 
+/// Errors from Spool's cache management API.
 public enum SpoolError: Error, Equatable {
     /// The video isn't completely cached yet.
     case notFullyCached
@@ -35,10 +36,12 @@ extension Spool {
         try await store.pin(url)
     }
 
+    /// Makes `url` subject to eviction again.
     public func unpin(_ url: URL) async throws {
         try await store.unpin(url)
     }
 
+    /// Whether `url` is pinned.
     public func isPinned(_ url: URL) async -> Bool {
         await store.isPinned(url)
     }
@@ -61,8 +64,10 @@ extension Spool {
     /// The copy is a clone on APFS, so it's instant and takes no extra space until either file
     /// changes. It's yours to move or delete; eviction never touches it.
     ///
-    /// - Parameter destination: Where to put the copy. When nil, a new file in the temporary
-    ///   directory, named after the URL, which the system may delete eventually.
+    /// - Parameters:
+    ///   - url: The video's original URL.
+    ///   - destination: Where to put the copy. When nil, a new file in the temporary directory,
+    ///     named after the URL, which the system may delete eventually.
     /// - Throws: `SpoolError.notFullyCached` if any byte is missing.
     @discardableResult
     public func exportCompleteFile(for url: URL, to destination: URL? = nil) async throws -> URL {
