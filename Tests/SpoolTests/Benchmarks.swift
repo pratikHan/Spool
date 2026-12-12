@@ -64,7 +64,9 @@ struct Benchmarks {
     }
 
     private func uniqueURL(_ url: URL) -> URL {
-        url.appending(queryItems: [URLQueryItem(name: "run", value: UUID().uuidString)])
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        components?.queryItems = [URLQueryItem(name: "run", value: UUID().uuidString)]
+        return components?.url ?? url
     }
 
     /// Seconds from creating a player to its playhead moving.
@@ -79,7 +81,7 @@ struct Benchmarks {
         while player.currentTime().seconds <= 0 {
             try #require(item.status != .failed, "\(String(describing: item.error))")
             try #require(Date.now.timeIntervalSince(start) < 60, "didn't start within a minute")
-            try await Task.sleep(for: .milliseconds(2))
+            try await Task.sleep(nanoseconds: 2_000_000)
         }
         return Date.now.timeIntervalSince(start)
     }
