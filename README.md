@@ -17,6 +17,7 @@ The first time a video plays, it streams from the network. Played bytes are writ
 - LRU eviction, size and age limits, pinning, and export of fully cached files
 - Detects when a video changes on the server and downloads it again
 - Configurable cache keys for signed CDN URLs
+- Stats (bytes from cache vs network, hit ratio, download speed) and an optional logging hook
 - Swift 6 concurrency, zero dependencies
 
 ## Requirements

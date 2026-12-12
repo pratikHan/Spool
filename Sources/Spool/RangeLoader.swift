@@ -17,6 +17,8 @@ actor RangeLoader {
     private let chunkSize: Int
     private let flushThreshold: Int
     private let onResourceChanged: @Sendable (RangeLoader) -> Void
+    private let downloadStats: StatsRecorder?
+    private let log: Log
 
     /// Mirror of `entry.cachedRanges`, updated after each write.
     private var available: ByteRangeSet
@@ -33,6 +35,9 @@ actor RangeLoader {
         var error: (any Error)?
         /// `URLSessionTask.priority` for downloads this reader starts.
         var priority: Float
+        /// The bytes that weren't cached when the reader started: served, they count as network bytes.
+        var missingAtStart: ByteRangeSet
+        var stats: StatsRecorder?
     }
 
     private struct Fetch {
@@ -46,12 +51,15 @@ actor RangeLoader {
     ///   - onResourceChanged: Called when the server turns out to have a different version of the
     ///     file, so the entry can be thrown away. Readers waiting on the download get
     ///     `DownloadError.resourceChanged`.
+    ///   - downloadStats: Told about every byte downloaded.
     init(
         entry: CacheEntry,
         url: URL,
         session: URLSession,
         chunkSize: Int = 256 * 1024,
         flushThreshold: Int = 1024 * 1024,
+        downloadStats: StatsRecorder? = nil,
+        log: Log = .off,
         onResourceChanged: @escaping @Sendable (RangeLoader) -> Void = { _ in }
     ) async {
         self.entry = entry
@@ -60,6 +68,8 @@ actor RangeLoader {
         self.chunkSize = chunkSize
         self.flushThreshold = flushThreshold
         self.onResourceChanged = onResourceChanged
+        self.downloadStats = downloadStats
+        self.log = log
         metadata = await entry.metadata
         available = await entry.cachedRanges
     }
@@ -68,15 +78,21 @@ actor RangeLoader {
     ///
     /// `priority` applies to downloads this reader starts. A download already in flight keeps its
     /// own priority, even if a reader with a higher one starts waiting on it.
+    /// `stats` is told how many of the bytes returned came from the cache and how many from the network.
     func reader(
         for range: Range<Int>,
-        priority: Float = URLSessionTask.defaultPriority
+        priority: Float = URLSessionTask.defaultPriority,
+        stats: StatsRecorder? = nil
     ) throws -> RangeReader {
         guard range.lowerBound >= 0, range.upperBound <= metadata.contentLength else {
             throw CacheEntryError.outOfBounds(range, contentLength: metadata.contentLength)
         }
         let id = UUID()
-        readers[id] = ReaderState(remaining: range, priority: priority)
+        var missing = ByteRangeSet()
+        for gap in available.missing(in: range) {
+            missing.insert(gap)
+        }
+        readers[id] = ReaderState(remaining: range, priority: priority, missingAtStart: missing, stats: stats)
         return RangeReader(loader: self, id: id)
     }
 
@@ -105,6 +121,10 @@ actor RangeLoader {
                 guard readers[id] != nil else { throw CancellationError() }
                 readers[id]?.remaining = chunk.upperBound..<remaining.upperBound
                 readers[id]?.waitingOn = nil
+                if let stats = state.stats {
+                    let fromNetwork = state.missingAtStart.present(in: chunk).reduce(0) { $0 + $1.count }
+                    stats.recordServed(fromCache: chunk.count - fromNetwork, fromNetwork: fromNetwork)
+                }
                 return data
             }
 
@@ -143,15 +163,26 @@ actor RangeLoader {
     }
 
     private func runFetch(_ id: UUID, range: Range<Int>, priority: Float) async {
+        log(.debug, "Downloading bytes \(range.logDescription) of \(url.logDescription)")
         var failure: (any Error)?
         do {
             try await download(range, priority: priority)
+            log(.debug, "Downloaded bytes \(range.logDescription) of \(url.logDescription)")
         } catch {
             failure = error
+            if error is CancellationError || Task.isCancelled {
+                log(.debug, "Cancelled download of bytes \(range.logDescription) of \(url.logDescription)")
+            } else {
+                log(.warning, "Download of bytes \(range.logDescription) of \(url.logDescription) failed: \(error)")
+            }
         }
 
         fetches[id] = nil
-        try? await entry.flush()
+        do {
+            try await entry.flush()
+        } catch {
+            log(.error, "Couldn't save the cache index for \(url.logDescription): \(error)")
+        }
 
         if case DownloadError.resourceChanged? = failure {
             onResourceChanged(self)
@@ -186,6 +217,7 @@ actor RangeLoader {
                 if count > 0 {
                     try await entry.write(data.prefix(count), at: start)
                     available.insert(start..<(start + count))
+                    downloadStats?.recordDownloaded(count)
                     offset = start + count
                     unflushed += count
                     broadcast()

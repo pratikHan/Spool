@@ -60,6 +60,7 @@ actor Prefetcher {
             let job = pending.removeFirst()
             running[job.url] = Task(priority: .utility) {
                 let outcome = await run(job)
+                store.log(.debug, "Prefetch of \(job.url.logDescription): \(outcome)")
                 running[job.url] = nil
                 outcomes[job.url] = outcome
                 startJobs()

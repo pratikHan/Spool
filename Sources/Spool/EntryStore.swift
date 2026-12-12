@@ -26,6 +26,8 @@ actor EntryStore {
     private let cacheKey: @Sendable (URL) -> String
     private let limits: Limits
     private let now: @Sendable () -> Date
+    private let downloadStats: StatsRecorder?
+    let log: Log
 
     /// The loader for a key, shared by the assets using it.
     private struct Slot {
@@ -58,12 +60,16 @@ actor EntryStore {
         session: URLSession,
         cacheKey: @escaping @Sendable (URL) -> String,
         limits: Limits = Limits(),
+        downloadStats: StatsRecorder? = nil,
+        log: Log = .off,
         now: @escaping @Sendable () -> Date = { .now }
     ) {
         self.directory = directory
         self.session = session
         self.cacheKey = cacheKey
         self.limits = limits
+        self.downloadStats = downloadStats
+        self.log = log
         self.now = now
     }
 
@@ -110,8 +116,15 @@ actor EntryStore {
         slots[key] = nil
         if let loader = liveLoaders[key]?.loader {
             let now = now()
+            let log = log
             // Holds the loader, not just the entry, so eviction sees the entry as busy until it's saved.
-            Task { try? await loader.entry.markAccessed(now: now) }
+            Task {
+                do {
+                    try await loader.entry.markAccessed(now: now)
+                } catch {
+                    log(.warning, "Couldn't record the access time of \(loader.url.logDescription): \(error)")
+                }
+            }
         }
         scheduleEviction()
     }
@@ -132,7 +145,13 @@ actor EntryStore {
         try prepareDirectory()
         let entryDirectory = entryDirectory(forKey: key)
         let entry = try await openOrCreateEntry(for: url, at: entryDirectory)
-        let loader = await RangeLoader(entry: entry, url: url, session: session) { [weak self] loader in
+        let loader = await RangeLoader(
+            entry: entry,
+            url: url,
+            session: session,
+            downloadStats: downloadStats,
+            log: log
+        ) { [weak self] loader in
             Task { await self?.invalidate(loader, key: key) }
         }
 
@@ -147,10 +166,20 @@ actor EntryStore {
     }
 
     private func openOrCreateEntry(for url: URL, at entryDirectory: URL) async throws -> CacheEntry {
-        guard let existing = try? CacheEntry(openingAt: entryDirectory) else {
+        let existing: CacheEntry
+        do {
+            existing = try CacheEntry(openingAt: entryDirectory)
+        } catch {
             // Missing or corrupt: start over.
-            try? FileManager.default.removeItem(at: entryDirectory)
-            return try await createEntry(at: entryDirectory, from: fetchMetadata(for: url, using: session, now: now()))
+            if FileManager.default.fileExists(atPath: entryDirectory.path) {
+                log(.warning, "Replacing the unreadable cache entry for \(url.logDescription): \(error)")
+                try? FileManager.default.removeItem(at: entryDirectory)
+            }
+            return try await createEntry(
+                for: url,
+                at: entryDirectory,
+                from: fetchMetadata(for: url, using: session, now: now())
+            )
         }
 
         let metadata = await existing.metadata
@@ -159,19 +188,28 @@ actor EntryStore {
         {
             // Only a successful answer with a different version replaces the entry. Offline, or if
             // the server fails, the cached copy keeps playing.
-            if let probe = try? await fetchMetadata(for: url, using: session, now: now()) {
+            do {
+                let probe = try await fetchMetadata(for: url, using: session, now: now())
                 if !probe.metadata.isSameVersion(as: metadata) {
+                    log(.info, "\(url.logDescription) changed on the server; downloading it again")
                     try? FileManager.default.removeItem(at: entryDirectory)
-                    return try await createEntry(at: entryDirectory, from: probe)
+                    return try await createEntry(for: url, at: entryDirectory, from: probe)
                 }
+                log(.debug, "Revalidated \(url.logDescription): unchanged")
                 try? await existing.markValidated(now: now())
+            } catch {
+                log(.warning, "Couldn't revalidate \(url.logDescription), playing the cached copy: \(error)")
             }
         }
         try? await existing.markAccessed(now: now())
+        let cached = await existing.cachedRanges.count
+        log(.debug, "Opened the cache entry for \(url.logDescription): \(cached) of \(metadata.contentLength) bytes")
         return existing
     }
 
-    private func createEntry(at entryDirectory: URL, from probe: Probe) async throws -> CacheEntry {
+    private func createEntry(for url: URL, at entryDirectory: URL, from probe: Probe) async throws -> CacheEntry {
+        let metadata = probe.metadata
+        log(.info, "Caching \(url.logDescription): \(metadata.contentLength) bytes, \(metadata.mimeType ?? "no type")")
         let entry = try CacheEntry(creatingAt: entryDirectory, metadata: probe.metadata)
         // Saves a round trip: AVFoundation's first data request is usually for these bytes.
         try await entry.write(probe.firstBytes, at: 0)
@@ -182,6 +220,7 @@ actor EntryStore {
     /// Assets already using `loader` keep it, and fail on bytes they haven't loaded yet.
     private func invalidate(_ loader: RangeLoader, key: String) {
         guard liveLoaders[key]?.loader === loader else { return }
+        log(.info, "\(loader.url.logDescription) changed on the server; dropped its cache entry")
         removeEntry(forKey: key)
     }
 
@@ -191,6 +230,7 @@ actor EntryStore {
     /// file, and the next asset for `url` starts a fresh entry.
     func remove(_ url: URL) {
         let key = cacheKey(url)
+        log(.info, "Removing \(url.logDescription) from the cache")
         removeEntry(forKey: key)
         let name = entryName(forKey: key)
         if loadPins().contains(name) {
@@ -200,6 +240,7 @@ actor EntryStore {
 
     /// Deletes everything in the cache directory, including pins.
     func removeAll() {
+        log(.info, "Removing everything from the cache")
         for key in Set(slots.keys).union(liveLoaders.keys) {
             removeEntry(forKey: key)
         }
@@ -304,12 +345,19 @@ actor EntryStore {
         }
 
         // Oldest first, so expired entries go first and then least recently used ones.
+        var evicted = 0
+        var evictedBytes = 0
         for candidate in candidates.sorted(by: { $0.lastAccessedAt < $1.lastAccessedAt }) {
             let isExpired = limits.maxAge.map { now.timeIntervalSince(candidate.lastAccessedAt) > $0 } ?? false
             let isOverSize = limits.maxDiskSize.map { total > $0 } ?? false
             guard isExpired || isOverSize else { break }
             try? FileManager.default.removeItem(at: candidate.directory)
             total -= candidate.size
+            evicted += 1
+            evictedBytes += candidate.size
+        }
+        if evicted > 0 {
+            log(.info, "Evicted \(evicted) cache entries (\(evictedBytes) bytes); \(total) bytes cached")
         }
     }
 

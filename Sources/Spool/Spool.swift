@@ -34,6 +34,10 @@ public final class Spool: Sendable {
         /// copy plays.
         public var revalidationInterval: TimeInterval?
         public var prefetch: PrefetchConfiguration
+        /// The lowest level of messages to log, or nil (the default) for no logging.
+        public var logLevel: LogLevel?
+        /// Receives log messages at `logLevel` and above. Defaults to the unified logging system.
+        public var logHandler: @Sendable (LogLevel, String) -> Void
 
         public init(
             directory: URL = Spool.defaultDirectory,
@@ -42,7 +46,9 @@ public final class Spool: Sendable {
             maxDiskSize: Int? = 500 * 1024 * 1024,
             maxAge: TimeInterval? = 7 * 24 * 60 * 60,
             revalidationInterval: TimeInterval? = nil,
-            prefetch: PrefetchConfiguration = PrefetchConfiguration()
+            prefetch: PrefetchConfiguration = PrefetchConfiguration(),
+            logLevel: LogLevel? = nil,
+            logHandler: @escaping @Sendable (LogLevel, String) -> Void = Spool.systemLogHandler
         ) {
             self.directory = directory
             self.sessionConfiguration = sessionConfiguration
@@ -51,6 +57,8 @@ public final class Spool: Sendable {
             self.maxAge = maxAge
             self.revalidationInterval = revalidationInterval
             self.prefetch = prefetch
+            self.logLevel = logLevel
+            self.logHandler = logHandler
         }
     }
 
@@ -85,6 +93,8 @@ public final class Spool: Sendable {
 
     let store: EntryStore
     let prefetcher: Prefetcher
+    /// Every item's counts, plus the speed of all downloads.
+    let overallStats = StatsRecorder(speedSource: .downloads)
     /// Prefetch commands, consumed in order by one task, so a `cancelPrefetch` can't overtake the
     /// `prefetch` it's meant to cancel.
     private let prefetchCommands: AsyncStream<PrefetchCommand>.Continuation
@@ -109,7 +119,9 @@ public final class Spool: Sendable {
                 maxDiskSize: configuration.maxDiskSize,
                 maxAge: configuration.maxAge,
                 revalidationInterval: configuration.revalidationInterval
-            )
+            ),
+            downloadStats: overallStats,
+            log: Log(level: configuration.logLevel, handler: configuration.logHandler)
         )
 
         if let networkConditions {
@@ -158,11 +170,29 @@ public final class Spool: Sendable {
     /// AVFoundation hands its requests to Spool.
     public func asset(for url: URL) -> AVURLAsset {
         guard let spoolURL = url.spoolURL else { return AVURLAsset(url: url) }
-        return SpoolAsset(url: spoolURL, delegate: ResourceLoaderDelegate(url: url, store: store))
+        return SpoolAsset(
+            url: spoolURL,
+            delegate: ResourceLoaderDelegate(url: url, store: store, overallStats: overallStats)
+        )
     }
 
     public func playerItem(for url: URL) -> AVPlayerItem {
         AVPlayerItem(asset: asset(for: url))
+    }
+
+    /// Totals for every item played through this `Spool` since it was created.
+    /// `downloadSpeed` covers all downloads, prefetches included.
+    public var stats: CacheStats { overallStats.snapshot }
+
+    /// What `item` has received so far, or nil if it doesn't play through Spool.
+    @MainActor
+    public func stats(for item: AVPlayerItem) -> CacheStats? {
+        stats(for: item.asset)
+    }
+
+    /// What `asset` has received so far, or nil if it doesn't play through Spool.
+    public func stats(for asset: AVAsset) -> CacheStats? {
+        (asset as? SpoolAsset)?.stats
     }
 
     /// Downloads the start of `url` into the cache, so it starts instantly when played.
@@ -187,6 +217,8 @@ public final class Spool: Sendable {
 /// only holds its delegate weakly.
 final class SpoolAsset: AVURLAsset, @unchecked Sendable {
     private let loaderDelegate: ResourceLoaderDelegate
+
+    var stats: CacheStats { loaderDelegate.stats.snapshot }
 
     init(url: URL, delegate: ResourceLoaderDelegate) {
         loaderDelegate = delegate

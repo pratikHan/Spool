@@ -13,6 +13,8 @@ import UniformTypeIdentifiers
 /// feed would keep downloading.
 final class ResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, Sendable {
     var queue: DispatchQueue { requests.queue }
+    /// What this asset's player has received.
+    let stats: StatsRecorder
 
     private let url: URL
     private let store: EntryStore
@@ -20,9 +22,11 @@ final class ResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, Sen
     private let userID = UUID()
     private let requests = PendingRequests()
 
-    init(url: URL, store: EntryStore) {
+    /// - Parameter overallStats: Also receives this asset's counts.
+    init(url: URL, store: EntryStore, overallStats: StatsRecorder? = nil) {
         self.url = url
         self.store = store
+        stats = StatsRecorder(parent: overallStats, speedSource: .served)
     }
 
     deinit {
@@ -39,7 +43,7 @@ final class ResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, Sen
         let id = ObjectIdentifier(loadingRequest)
         let wantsContentInfo = loadingRequest.contentInformationRequest != nil
         let dataRequest = loadingRequest.dataRequest.map(DataRequest.init)
-        let context = LoadContext(url: url, store: store, userID: userID, requests: requests)
+        let context = LoadContext(url: url, store: store, userID: userID, requests: requests, stats: stats)
 
         requests.add(loadingRequest, id: id)
         requests.setTask(
@@ -63,6 +67,7 @@ private struct LoadContext: Sendable {
     var store: EntryStore
     var userID: UUID
     var requests: PendingRequests
+    var stats: StatsRecorder
 
     func load(_ id: ObjectIdentifier, wantsContentInfo: Bool, dataRequest: DataRequest?) async {
         do {
@@ -85,7 +90,7 @@ private struct LoadContext: Sendable {
             }
 
             if let range = dataRequest?.range(contentLength: metadata.contentLength), !range.isEmpty {
-                let reader = try await loader.reader(for: range)
+                let reader = try await loader.reader(for: range, stats: stats)
                 try await withTaskCancellationHandler {
                     for try await chunk in reader {
                         // Waits for each chunk to be handed over before reading the next, so a slow
@@ -101,6 +106,7 @@ private struct LoadContext: Sendable {
         } catch {
             // A cancelled request was already removed and must not be finished.
             guard !Task.isCancelled else { return }
+            store.log(.error, "Couldn't load \(url.logDescription) for the player: \(error)")
             await requests.finish(id, error: error)
         }
     }
