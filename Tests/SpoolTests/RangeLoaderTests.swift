@@ -173,9 +173,10 @@ struct RangeLoaderTests {
     // MARK: Cancellation
 
     @Test func cancellingTheOnlyReaderStopsTheDownload() async throws {
-        // 100 slow chunks: a slow machine can't receive the whole file before the cancel lands.
+        // 100 slow chunks (10 s in all): even a starved CI simulator, where the cancel can take
+        // seconds to land, can't receive the whole file first. The cancel cuts it short, so it's fast.
         server[path: "/video.mp4"]?.chunkSize = 10
-        server[path: "/video.mp4"]?.chunkDelay = 0.02
+        server[path: "/video.mp4"]?.chunkDelay = 0.1
         let loader = try await makeLoader()
 
         let reader = try await loader.reader(for: 0..<1000)
@@ -205,9 +206,10 @@ struct RangeLoaderTests {
     }
 
     @Test func cancelledBytesAreFlushed() async throws {
-        // 100 slow chunks: a slow machine can't receive the whole file before the cancel lands.
+        // 100 slow chunks (10 s in all): even a starved CI simulator, where the cancel can take
+        // seconds to land, can't receive the whole file first. The cancel cuts it short, so it's fast.
         server[path: "/video.mp4"]?.chunkSize = 10
-        server[path: "/video.mp4"]?.chunkDelay = 0.02
+        server[path: "/video.mp4"]?.chunkDelay = 0.1
         let loader = try await makeLoader()
 
         let reader = try await loader.reader(for: 0..<1000)

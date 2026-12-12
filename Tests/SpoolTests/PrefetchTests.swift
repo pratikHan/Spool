@@ -129,8 +129,9 @@ struct PrefetchTests {
     // MARK: Cancellation
 
     @Test func cancellingARunningPrefetchStopsItsDownload() async throws {
+        // About 30 s for the whole file, so the cancel always lands first, even on a starved CI machine.
         server[path: "/faststart.mp4"]?.chunkSize = 1024
-        server[path: "/faststart.mp4"]?.chunkDelay = 0.02
+        server[path: "/faststart.mp4"]?.chunkDelay = 0.1
         let url = server.url("/faststart.mp4")
         let spool = makeSpool()
         spool.prefetch(url, bytes: faststart.count)
