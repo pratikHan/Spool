@@ -15,6 +15,7 @@ The first time a video plays, it streams from the network. Played bytes are writ
 - Partial (sparse) caching, so watched segments are saved even if the video isn't finished
 - Prefetches the first bytes of upcoming videos so feeds start instantly
 - LRU eviction, size and age limits, pinning, and export of fully cached files
+- Detects when a video changes on the server and downloads it again
 - Configurable cache keys for signed CDN URLs
 - Swift 6 concurrency, zero dependencies
 

@@ -265,6 +265,20 @@ struct RangeLoaderTests {
         #expect(await loader.entry.cachedRanges == [0..<100])
     }
 
+    /// Without an ETag, `If-Range` uses the date. A changed file of the same length comes back
+    /// with `200`, and only the new `Last-Modified` shows it's a different version.
+    @Test func changedLastModifiedIsDetectedWithoutAnETag() async throws {
+        server[path: "/video.mp4"]?.eTag = nil
+        let loader = try await makeLoader(cached: [0..<100])
+        server[path: "/video.mp4"]?.data = Data(makeTestBytes(1000).map { $0 ^ 0xFF })
+        server[path: "/video.mp4"]?.lastModified = "Thu, 10 Dec 2026 10:00:00 GMT"
+
+        await #expect(throws: DownloadError.resourceChanged) {
+            try await readAll(loader.reader(for: 0..<1000))
+        }
+        #expect(await loader.entry.cachedRanges == [0..<100])
+    }
+
     @Test func httpErrorFailsTheReader() async throws {
         let loader = try await makeLoader()
         server[path: "/video.mp4"]?.forcedStatusCode = 403

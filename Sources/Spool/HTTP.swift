@@ -132,6 +132,7 @@ func fetchMetadata(for url: URL, using session: URLSession, now: Date = .now) as
                     mimeType: response.mimeType,
                     eTag: response.value(forHTTPHeaderField: "ETag"),
                     lastModified: response.value(forHTTPHeaderField: "Last-Modified"),
+                    validatedAt: now,
                     lastAccessedAt: now
                 ),
                 firstBytes: Data()

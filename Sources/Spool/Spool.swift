@@ -22,17 +22,34 @@ public final class Spool: Sendable {
         /// Defaults to the full URL. For signed CDN URLs whose token changes but whose video doesn't,
         /// return something stable, such as the URL without its query string.
         public var cacheKey: @Sendable (URL) -> String
+        /// Most bytes of video to keep. Over it, the least recently used videos are evicted,
+        /// except pinned ones and ones in use. Nil means no limit.
+        public var maxDiskSize: Int?
+        /// Videos unused for longer than this are evicted, except pinned ones. Nil means no limit.
+        public var maxAge: TimeInterval?
+        /// How long to trust a cached video before checking with the server that it hasn't changed
+        /// (one tiny request when it's next played). Nil means only check when bytes are downloaded.
+        ///
+        /// A video that changed is downloaded again. If the check fails, e.g. offline, the cached
+        /// copy plays.
+        public var revalidationInterval: TimeInterval?
         public var prefetch: PrefetchConfiguration
 
         public init(
             directory: URL = Spool.defaultDirectory,
             sessionConfiguration: URLSessionConfiguration = .default,
             cacheKey: @escaping @Sendable (URL) -> String = { $0.absoluteString },
+            maxDiskSize: Int? = 500 * 1024 * 1024,
+            maxAge: TimeInterval? = 7 * 24 * 60 * 60,
+            revalidationInterval: TimeInterval? = nil,
             prefetch: PrefetchConfiguration = PrefetchConfiguration()
         ) {
             self.directory = directory
             self.sessionConfiguration = sessionConfiguration
             self.cacheKey = cacheKey
+            self.maxDiskSize = maxDiskSize
+            self.maxAge = maxAge
+            self.revalidationInterval = revalidationInterval
             self.prefetch = prefetch
         }
     }
@@ -87,7 +104,12 @@ public final class Spool: Sendable {
         store = EntryStore(
             directory: configuration.directory,
             session: URLSession(configuration: configuration.sessionConfiguration),
-            cacheKey: configuration.cacheKey
+            cacheKey: configuration.cacheKey,
+            limits: EntryStore.Limits(
+                maxDiskSize: configuration.maxDiskSize,
+                maxAge: configuration.maxAge,
+                revalidationInterval: configuration.revalidationInterval
+            )
         )
 
         if let networkConditions {

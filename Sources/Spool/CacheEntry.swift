@@ -8,6 +8,8 @@ struct CacheEntryMetadata: Codable, Sendable, Equatable {
     var lastModified: String?
     /// When every byte became durably cached.
     var completedAt: Date?
+    /// When the server last confirmed this version of the file (length and validators).
+    var validatedAt: Date?
     var lastAccessedAt: Date
 }
 
@@ -18,6 +20,13 @@ enum CacheEntryError: Error, Equatable {
     case notCached(Range<Int>)
     /// The entry on disk is unreadable or inconsistent and should be deleted.
     case corrupt(String)
+}
+
+extension CacheEntryMetadata {
+    /// Whether `other` describes the same version of the file, judged by what the server sends.
+    func isSameVersion(as other: CacheEntryMetadata) -> Bool {
+        contentLength == other.contentLength && eTag == other.eTag && lastModified == other.lastModified
+    }
 }
 
 /// One cached video: a sparse data file plus an index of the byte ranges it contains.
@@ -41,6 +50,8 @@ actor CacheEntry {
     /// The subset of `cachedRanges` known to be on disk. Only this is ever saved to the index.
     private var persistedRanges: ByteRangeSet
     private let file: FileHandle
+    /// Set by `retire()`: the index is never saved again.
+    private var isRetired = false
 
     var isComplete: Bool { cachedRanges.count == metadata.contentLength }
 
@@ -73,20 +84,8 @@ actor CacheEntry {
 
     /// Opens an existing entry. Throws `CacheEntryError.corrupt` if it's unusable.
     init(openingAt directory: URL) throws {
-        let index: Index
-        do {
-            index = try JSONDecoder().decode(Index.self, from: Data(contentsOf: Self.indexURL(in: directory)))
-        } catch {
-            throw CacheEntryError.corrupt("Unreadable index: \(error)")
-        }
-
-        guard index.version == Self.indexVersion else {
-            throw CacheEntryError.corrupt("Unsupported index version \(index.version)")
-        }
+        let index = try Index(loadingFrom: directory)
         let contentLength = index.metadata.contentLength
-        if let last = index.ranges.ranges.last, last.upperBound > contentLength {
-            throw CacheEntryError.corrupt("Range \(last) is past the content length \(contentLength)")
-        }
 
         let dataURL = Self.dataURL(in: directory)
         let size = try? FileManager.default.attributesOfItem(atPath: dataURL.path)[.size] as? Int
@@ -149,6 +148,21 @@ actor CacheEntry {
         try saveIndex()
     }
 
+    /// Records that the server still has this version of the file.
+    func markValidated(now: Date = .now) throws {
+        metadata.validatedAt = now
+        try saveIndex()
+    }
+
+    /// Stops the entry from saving its index, so its directory can be deleted and reused without
+    /// this entry overwriting a new one there.
+    ///
+    /// Reads and writes keep working on the open file (unlinked once the directory is deleted), so a
+    /// player still using the entry carries on. The disk space is freed when the entry is released.
+    func retire() {
+        isRetired = true
+    }
+
     // MARK: - Private
 
     private func checkBounds(_ range: Range<Int>) throws {
@@ -168,6 +182,7 @@ actor CacheEntry {
     }
 
     private func saveIndex() throws {
+        guard !isRetired else { return }
         try Self.saveIndex(Index(metadata: metadata, ranges: persistedRanges), in: directory)
     }
 
@@ -180,12 +195,33 @@ actor CacheEntry {
         )
     }
 
-    private static func dataURL(in directory: URL) -> URL { directory.appendingPathComponent("data") }
+    static func dataURL(in directory: URL) -> URL { directory.appendingPathComponent("data") }
     private static func indexURL(in directory: URL) -> URL { directory.appendingPathComponent("index.json") }
 
-    private struct Index: Codable {
+    /// The contents of `index.json`.
+    struct Index: Codable {
         var version = CacheEntry.indexVersion
         var metadata: CacheEntryMetadata
         var ranges: ByteRangeSet
+
+        init(metadata: CacheEntryMetadata, ranges: ByteRangeSet) {
+            self.metadata = metadata
+            self.ranges = ranges
+        }
+
+        /// Reads and checks an entry's index without opening its data file.
+        init(loadingFrom directory: URL) throws {
+            do {
+                self = try JSONDecoder().decode(Index.self, from: Data(contentsOf: CacheEntry.indexURL(in: directory)))
+            } catch {
+                throw CacheEntryError.corrupt("Unreadable index: \(error)")
+            }
+            guard version == CacheEntry.indexVersion else {
+                throw CacheEntryError.corrupt("Unsupported index version \(version)")
+            }
+            if let last = ranges.ranges.last, last.upperBound > metadata.contentLength {
+                throw CacheEntryError.corrupt("Range \(last) is past the content length \(metadata.contentLength)")
+            }
+        }
     }
 }

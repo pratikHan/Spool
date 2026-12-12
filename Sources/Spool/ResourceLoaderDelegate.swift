@@ -66,7 +66,7 @@ private struct LoadContext: Sendable {
 
     func load(_ id: ObjectIdentifier, wantsContentInfo: Bool, dataRequest: DataRequest?) async {
         do {
-            let loader = try await store.loader(for: url, user: userID)
+            let loader = try await requests.loader { try await store.loader(for: url, user: userID) }
             // The asset may have gone away while the entry was opening; don't keep its loader alive.
             guard !requests.isClosed else {
                 await store.removeUser(userID, for: url)
@@ -118,9 +118,27 @@ private final class PendingRequests: @unchecked Sendable {
     /// Accessed only on `queue`.
     private var entries: [ObjectIdentifier: Entry] = [:]
     private let closed = LockedValue(false)
+    private let cachedLoader = LockedValue<RangeLoader?>(nil)
 
     /// Whether the asset has been released.
     var isClosed: Bool { closed.withLock { $0 } }
+
+    /// The asset's loader: the first one `make` returns, reused for every later request.
+    ///
+    /// If the cache entry is removed or rebuilt while the asset plays, the store hands out a new
+    /// loader, but this asset keeps the bytes it started with rather than mixing two versions of
+    /// the file.
+    func loader(orMake make: @Sendable () async throws -> RangeLoader) async throws -> RangeLoader {
+        if let loader = cachedLoader.withLock({ $0 }) {
+            return loader
+        }
+        let loader = try await make()
+        return cachedLoader.withLock { cached in
+            if let cached { return cached }
+            cached = loader
+            return loader
+        }
+    }
 
     /// Runs on `queue`.
     func add(_ request: AVAssetResourceLoadingRequest, id: ObjectIdentifier) {

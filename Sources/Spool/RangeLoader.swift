@@ -16,6 +16,7 @@ actor RangeLoader {
     let metadata: CacheEntryMetadata
     private let chunkSize: Int
     private let flushThreshold: Int
+    private let onResourceChanged: @Sendable (RangeLoader) -> Void
 
     /// Mirror of `entry.cachedRanges`, updated after each write.
     private var available: ByteRangeSet
@@ -42,18 +43,23 @@ actor RangeLoader {
     /// - Parameters:
     ///   - chunkSize: Maximum bytes returned by one read, bounding memory use per reader.
     ///   - flushThreshold: Downloaded bytes between flushes of the cache entry.
+    ///   - onResourceChanged: Called when the server turns out to have a different version of the
+    ///     file, so the entry can be thrown away. Readers waiting on the download get
+    ///     `DownloadError.resourceChanged`.
     init(
         entry: CacheEntry,
         url: URL,
         session: URLSession,
         chunkSize: Int = 256 * 1024,
-        flushThreshold: Int = 1024 * 1024
+        flushThreshold: Int = 1024 * 1024,
+        onResourceChanged: @escaping @Sendable (RangeLoader) -> Void = { _ in }
     ) async {
         self.entry = entry
         self.url = url
         self.session = session
         self.chunkSize = chunkSize
         self.flushThreshold = flushThreshold
+        self.onResourceChanged = onResourceChanged
         metadata = await entry.metadata
         available = await entry.cachedRanges
     }
@@ -147,6 +153,9 @@ actor RangeLoader {
         fetches[id] = nil
         try? await entry.flush()
 
+        if case DownloadError.resourceChanged? = failure {
+            onResourceChanged(self)
+        }
         if let failure, !(failure is CancellationError) {
             for (readerID, state) in readers where state.waitingOn == id {
                 readers[readerID]?.error = failure
@@ -197,7 +206,15 @@ actor RangeLoader {
 
     /// Where the response body starts in the file, after checking it's the same version of the file.
     private func startOffset(for response: HTTPURLResponse, requested: Range<Int>) throws -> Int {
-        if let eTag = response.value(forHTTPHeaderField: "ETag"), let expected = metadata.eTag, eTag != expected {
+        // The ETag is the stronger validator; Last-Modified is only compared when there's no ETag,
+        // as `If-Range` does.
+        if let expected = metadata.eTag {
+            if let eTag = response.value(forHTTPHeaderField: "ETag"), eTag != expected {
+                throw DownloadError.resourceChanged
+            }
+        } else if let expected = metadata.lastModified,
+            let lastModified = response.value(forHTTPHeaderField: "Last-Modified"), lastModified != expected
+        {
             throw DownloadError.resourceChanged
         }
 
